@@ -1,0 +1,78 @@
+# =============================================================================
+# Aula Remota (AR-77)  |  Supabase CLI - configuracion del entorno LOCAL
+# =============================================================================
+#
+# Este fichero solo manda en la base local que levanta "supabase start".
+# NO configura el proyecto de la nube: eso se hace en el panel, y esta en
+# docs/configurar_auth.md.
+#
+# Los valores de abajo copian a proposito la configuracion que queremos en la
+# nube, para que lo que se prueba en local sea lo que luego pasa de verdad.
+#
+# Si en tu version del CLI alguna clave no existe, "supabase start" lo dice
+# con el nombre de la clave. Borra esa linea y sigue: ninguna es imprescindible
+# para que las migraciones se apliquen.
+# =============================================================================
+
+project_id = "aula-remota"
+
+[db]
+port = 54322
+
+# Tiene que coincidir con la version del proyecto de la nube. Compruebalo con
+# "select version();" en el editor SQL del panel y cambialo si no cuadra.
+major_version = 17
+
+[auth]
+site_url = "http://localhost:3000"
+
+# El registro publico queda cerrado: las cuentas de administrador se crean a
+# mano. Es la pieza que evita que cualquiera con la URL del proyecto se cree
+# una identidad.
+enable_signup = false
+
+enable_anonymous_sign_ins = false
+
+# Una hora. Tiempo que tarda en caducar el token de acceso.
+#
+# Que quede claro lo que NO hace: deshabilitar una cuenta no espera a que el
+# token caduque. El corte es inmediato porque las funciones de autorizacion
+# consultan perfiles.habilitado en cada peticion. jwt_expiry solo limita
+# cuanto vive el token en si.
+jwt_expiry = 3600
+
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+
+[auth.email]
+# OJO, ESTO NO ES LO QUE PARECE. En config.toml, enable_signup dentro de
+# [auth.email] NO limita el registro: se traduce a GOTRUE_EXTERNAL_EMAIL_ENABLED
+# y apaga el proveedor de correo ENTERO. Con false, nadie puede iniciar sesion
+# con correo y contrasena, el administrador incluido, y la respuesta es un 422
+# "Email logins are disabled".
+#
+# Quien cierra el registro es enable_signup = false de [auth] (arriba), que se
+# traduce a GOTRUE_DISABLE_SIGNUP y bloquea el alta sin tocar el inicio de
+# sesion. Con eso basta.
+#
+# El proyecto de la nube esta bien: su proveedor de correo esta habilitado y el
+# registro cerrado. Esta linea en false solo rompia la base local, pero habria
+# roto la nube si alguien ejecutara "supabase config push".
+enabled = true
+enable_confirmations = true
+secure_password_change = true
+
+# MFA por TOTP (Google Authenticator, Aegis, 1Password...). Recomendado para
+# cuentas de administrador: la contrasena sola protege el encendido y el
+# apagado de la EC2.
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
+# -----------------------------------------------------------------------------
+# Lo que NO se puede poner aqui
+#
+# La longitud minima de contrasena, los requisitos de caracteres y la
+# comprobacion contra HaveIBeenPwned no son claves de config.toml: solo
+# existen en el panel del proyecto. Estan en docs/configurar_auth.md.
+# -----------------------------------------------------------------------------

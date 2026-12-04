@@ -1,0 +1,10 @@
+# Plantilla de android/key.properties. Copiala como key.properties (sin
+# ".ejemplo") y rellena los cuatro campos con los datos de TU almacen.
+# key.properties esta en .gitignore: no lo subas ni lo compartas.
+# El .jks y sus contrasenas se guardan FUERA del arbol del proyecto.
+# Mientras key.properties no exista, el release se firma con la clave de
+# depuracion (ver build.gradle.kts).
+storeFile=
+storePassword=
+keyAlias=
+keyPassword=

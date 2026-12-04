@@ -36,14 +36,21 @@ resource "aws_security_group" "demo_ar_sg" {
 
 # tcp 22 desde la IP de administracion. El original documenta esta regla como
 # "Entrance to the VM".
+#
+# Una regla por ubicacion de var.admin_cidrs. Con for_each, anadir la red de la
+# escuela no quita la de casa: cada entrada del mapa es su propia regla y la
+# descripcion lleva la etiqueta, asi que en la consola se ve de donde viene cada
+# acceso.
 resource "aws_vpc_security_group_ingress_rule" "demo_ar_ssh_admin_v4" {
+  for_each = var.admin_cidrs
+
   security_group_id = aws_security_group.demo_ar_sg.id
-  description       = "Entrance to the VM"
+  description       = "SSH desde ${each.key}"
 
   ip_protocol = "tcp"
   from_port   = 22
   to_port     = 22
-  cidr_ipv4   = var.admin_cidr
+  cidr_ipv4   = each.value
 }
 
 resource "aws_vpc_security_group_ingress_rule" "demo_ar_http_v4" {
@@ -86,16 +93,18 @@ resource "aws_vpc_security_group_ingress_rule" "demo_ar_https_v6" {
   cidr_ipv6   = "::/0"
 }
 
-# tcp 81 restringido a la IP de administracion, igual que el original.
-resource "aws_vpc_security_group_ingress_rule" "demo_ar_port81_admin_v4" {
-  security_group_id = aws_security_group.demo_ar_sg.id
-  description       = "Puerto 81 solo desde la IP de administracion"
-
-  ip_protocol = "tcp"
-  from_port   = 81
-  to_port     = 81
-  cidr_ipv4   = var.admin_cidr
-}
+# Puerto 81 RETIRADO (NUB-08).
+#
+# Era la interfaz de administracion de Nginx Proxy Manager, el panel que ponia
+# el proxy inverso antes de Caddy. El rol caddy ya lo sustituyo y NPM no se
+# arranca: nada escucha en el 81, asi que la regla solo dejaba una puerta
+# abierta (a las tres redes de admin_cidrs) hacia un puerto sin dueno. Si algun
+# dia se vuelve a levantar un panel, que abra su propio puerto con su propia regla.
+#
+# El codigo ya no la declara, pero en AWS siguen existiendo las tres reglas
+# (demo_ar_port81_admin_v4, una por ubicacion). Se cierran en el siguiente
+# "terraform apply", que debe autorizar Angel: el plan tiene que decir
+# "0 to add, 0 to change, 3 to destroy" y nada mas.
 
 ##############################################################################
 # Egress

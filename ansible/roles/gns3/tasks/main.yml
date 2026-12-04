@@ -127,6 +127,25 @@
 # Configuracion por usuario
 ##############################################################################
 
+- name: Comprobar que cada usuario tiene una credencial de GNS3
+  ansible.builtin.assert:
+    that:
+      - pw_gns3 is defined
+      - pw_gns3 is mapping
+      - usuarios_lab | map(attribute='nombre') | difference(pw_gns3.keys() | list) | length == 0
+    fail_msg: >-
+      Falta pw_gns3 en secrets.yml o no contiene una entrada para cada usuario
+      de usuarios_lab. Usa una contrasena distinta de la cuenta Linux.
+    success_msg: "Mapa de credenciales GNS3 completo"
+
+- name: Comprobar la longitud de las credenciales de GNS3
+  ansible.builtin.assert:
+    that: pw_gns3[item.nombre] | length >= 16
+    fail_msg: "La credencial GNS3 debe tener al menos 16 caracteres"
+    quiet: true
+  loop: "{{ usuarios_lab }}"
+  no_log: true
+
 - name: Crear la cadena de directorios de configuracion de GNS3
   ansible.builtin.file:
     path: "/home/{{ item.0.nombre }}/{{ item.1 }}"
@@ -149,11 +168,39 @@
     dest: "/home/{{ item.nombre }}/.config/GNS3/{{ gns3_rama }}/gns3_server.conf"
     owner: "{{ item.nombre }}"
     group: "{{ item.nombre }}"
-    mode: "0644"
+    # Contiene la credencial del servidor local de este usuario.
+    mode: "0600"
     # gns3-server reescribe este fichero al cerrarse, anadiendo sus propias
     # secciones. Con una plantilla normal la segunda ejecucion saldria siempre
     # "changed". Ansible lo siembra y el programa manda a partir de ahi.
     force: false
+  no_log: true
+  notify: sesiones vnc obsoletas
   loop: "{{ usuarios_lab }}"
   loop_control:
     label: "{{ item.nombre }} -> puerto {{ item.gns3_puerto }}, consolas {{ item.consola[0] }}-{{ item.consola[1] }}"
+
+# GNS3 anade opciones al cerrar, por eso la plantilla inicial conserva
+# force=false. Estas tres claves de seguridad si deben reconciliarse siempre,
+# incluso en instalaciones donde el fichero ya existia antes de esta mejora.
+- name: Exigir autenticacion en los servidores GNS3 existentes
+  community.general.ini_file:
+    path: "/home/{{ item.0.nombre }}/.config/GNS3/{{ gns3_rama }}/gns3_server.conf"
+    section: Server
+    option: "{{ item.1.option }}"
+    value: "{{ gns3_valor_seguro }}"
+    mode: "0600"
+    no_extra_spaces: false
+  loop: >-
+    {{ usuarios_lab | product([
+         {'option': 'auth', 'value': 'True'},
+         {'option': 'user', 'value': ''},
+         {'option': 'password', 'value': ''},
+       ]) | list }}
+  vars:
+    gns3_valor_seguro: >-
+      {{ item.0.nombre if item.1.option == 'user'
+         else pw_gns3[item.0.nombre] if item.1.option == 'password'
+         else item.1.value }}
+  no_log: true
+  notify: sesiones vnc obsoletas

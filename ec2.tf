@@ -18,6 +18,10 @@ resource "aws_instance" "demo_ar_ec2" {
   instance_type = var.instance_type
   key_name      = var.key_pair_name
 
+  # Perfil de Session Manager. Anadirlo a una instancia que ya existe es una
+  # modificacion EN SITIO: no la recrea ni le cambia la IP.
+  iam_instance_profile = aws_iam_instance_profile.instancia_ssm.name
+
   subnet_id              = aws_subnet.demo_ar_subnet_1.id
   vpc_security_group_ids = [aws_security_group.demo_ar_sg.id]
   # Fija a 10.0.77.58, la misma que tenia la instancia original. El dump de la BD
@@ -45,6 +49,7 @@ resource "aws_instance" "demo_ar_ec2" {
   root_block_device {
     volume_size = var.root_volume_size
     volume_type = "gp3"
+    encrypted   = true
 
     # Clave para el destroy: el volumen desaparece con la instancia y no queda
     # ningun EBS huerfano. Coincide con el original.

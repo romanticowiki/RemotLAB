@@ -21,7 +21,26 @@ RestartSec=5
 # los /home y no puede escalar privilegios. Es de solo lectura por diseno, y
 # estas restricciones lo obligan a serlo tambien por configuracion.
 NoNewPrivileges=true
+
+# El registro de eventos dice quien accedio a que escritorio. Python lo crea
+# con el umask del proceso, que por defecto deja 0644 y lo hace legible por
+# cualquier usuario del laboratorio. Con 0027 nace 0640, igual que el "create"
+# de logrotate, para que el modo no cambie al rotar.
+UMask=0027
 ProtectSystem=strict
+
+# ProtectSystem=strict deja TODO el sistema de ficheros en solo lectura, asi
+# que la auditoria fallaba con "Read-only file system" y el endpoint seguia
+# devolviendo 200: el fallo solo se veia en el journal. Se abre exactamente el
+# directorio del registro de eventos y nada mas, para no perder el resto del
+# aislamiento.
+ReadWritePaths={{ api_eventos_ruta | dirname }}
+
+# El historial de avisos se abre igual: solo su directorio. SQLite crea ahi el
+# fichero de la base y su diario temporal, asi que hay que abrir el directorio
+# y no solo el fichero. systemd NO arranca la unit si una ruta de
+# ReadWritePaths no existe: por eso el rol crea el directorio antes.
+ReadWritePaths={{ api_avisos_ruta | dirname }}
 ProtectHome=true
 PrivateTmp=true
 ProtectKernelTunables=true

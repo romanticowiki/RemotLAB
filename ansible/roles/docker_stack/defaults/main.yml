@@ -14,3 +14,34 @@ guacamole_mem_limit: "384m"
 # MariaDB se ajusta con su .cnf, sin imponer un mem_limit sin mediciones.
 # mem_limit es duro y puede matar mysqld; MemoryHigh en VNC aplica presion de
 # memoria sin ese corte. Guacamole conserva su limite JVM y requiere medir RSS.
+
+##############################################################################
+# Grupos y permisos de Guacamole
+#
+# Requerimiento "Control de sesiones y roles diferenciados".
+##############################################################################
+
+guacamole_grupo_admin: administradores
+guacamole_grupo_maestros: maestros
+guacamole_grupo_alumnos: alumnos
+
+guacamole_grupos:
+  - nombre: administradores
+    descripcion: control completo de conexiones y creacion de usuarios
+  - nombre: maestros
+    descripcion: su escritorio mas observacion de solo lectura de los alumnos
+  - nombre: alumnos
+    descripcion: agrupacion; el acceso se concede por usuario, no por grupo
+
+# Traduccion del campo "rol" de usuarios_lab al grupo que le corresponde.
+guacamole_grupo_por_rol:
+  admin: administradores
+  maestro: maestros
+  alumno: alumnos
+
+# Sufijo de la conexion de solo lectura. Aparece en la lista del maestro, asi
+# que se escribe para que se lea bien: "PC-Alumno-1 (observar)".
+guacamole_sufijo_observar: " (observar)"
+
+# Aplicar el fichero de roles y permisos en cada ejecucion. Es idempotente.
+guacamole_aplicar_roles: true

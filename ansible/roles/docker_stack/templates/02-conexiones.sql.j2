@@ -6,12 +6,73 @@
 -- puerto, tocalo alli.
 --
 -- MariaDB solo ejecuta este fichero con el datadir VACIO. Si la base ya
--- existe, anadir un usuario aqui no lo crea en Guacamole: hazlo por la
--- interfaz web, o borra db_data y vuelve a desplegar.
+-- existe, los cambios de este fichero NO se aplican. Para reconstruir el
+-- modelo declarativo hay que detener el stack, borrar db_data y desplegar de
+-- nuevo. Esta plantilla nunca borra una base existente automaticamente.
 --
 -- El usuario guacadmin lo crea el esquema oficial (01-esquema.sql) con la
 -- contrasena por defecto "guacadmin". CAMBIALA en el primer inicio de sesion.
 -- ############################################################################
+
+-- Los tres grupos de rol son entidades reales de Guacamole. Los permisos de
+-- alumno se conceden por usuario (no al grupo completo), porque dar READ a
+-- todo el grupo alumno permitiria que cada alumno viera los escritorios de
+-- los demas.
+{% for rol in ['administrador', 'maestro', 'alumno'] %}
+INSERT INTO guacamole_entity (name, type)
+VALUES ('{{ rol }}', 'USER_GROUP');
+
+INSERT INTO guacamole_user_group (entity_id)
+SELECT entity_id
+FROM guacamole_entity
+WHERE name = '{{ rol }}' AND type = 'USER_GROUP';
+
+{% endfor %}
+
+-- guacadmin conserva sus permisos del esquema oficial y ademas queda dentro
+-- del grupo administrador para que el RBAC se pueda auditar desde la UI.
+INSERT INTO guacamole_user_group_member (user_group_id, member_entity_id)
+SELECT ug.user_group_id, admin.entity_id
+FROM guacamole_user_group ug
+JOIN guacamole_entity grupo
+  ON grupo.entity_id = ug.entity_id
+JOIN guacamole_entity admin
+  ON admin.name = 'guacadmin' AND admin.type = 'USER'
+WHERE grupo.name = 'administrador' AND grupo.type = 'USER_GROUP';
+
+-- Las cuentas de Guacamole se derivan de la misma fuente que Linux, VNC y
+-- GNS3. Se usa pw_linux porque ya existe por usuario en secrets.yml; el salt
+-- es aleatorio y el hash sigue la formula oficial SHA-256(password + salt).
+{% for u in usuarios_lab %}
+SET @salt_usuario_{{ loop.index }} = UNHEX(SHA2(UUID(), 256));
+
+INSERT INTO guacamole_entity (name, type)
+VALUES ('{{ u.nombre }}', 'USER');
+
+INSERT INTO guacamole_user (
+  entity_id,
+  password_salt,
+  password_hash,
+  password_date
+)
+SELECT
+  entity_id,
+  @salt_usuario_{{ loop.index }},
+  UNHEX(SHA2(CONCAT('{{ pw_linux[u.nombre] }}', HEX(@salt_usuario_{{ loop.index }})), 256)),
+  CURRENT_TIMESTAMP
+FROM guacamole_entity
+WHERE name = '{{ u.nombre }}' AND type = 'USER';
+
+INSERT INTO guacamole_user_group_member (user_group_id, member_entity_id)
+SELECT ug.user_group_id, usuario.entity_id
+FROM guacamole_user_group ug
+JOIN guacamole_entity grupo
+  ON grupo.entity_id = ug.entity_id
+JOIN guacamole_entity usuario
+  ON usuario.name = '{{ u.nombre }}' AND usuario.type = 'USER'
+WHERE grupo.name = '{{ u.rol }}' AND grupo.type = 'USER_GROUP';
+
+{% endfor %}
 
 {% for u in usuarios_lab %}
 -- ---------------------------------------------------------------------------
@@ -28,11 +89,62 @@ INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, param
   (@cid, 'color-depth', '16'),
   (@cid, 'password', '{{ pw_vnc[u.nombre] }}');
 
--- guacadmin ve todas las conexiones. Cada alumno se crea despues, por la
--- interfaz web, y se le asigna unicamente la suya.
+-- El usuario solo ve su propio escritorio. Los alumnos reciben permisos
+-- directos para conservar el aislamiento aun cuando haya varios en el grupo.
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @cid, 'READ'
+FROM guacamole_entity
+WHERE name = '{{ u.nombre }}' AND type = 'USER';
+
+-- Los administradores ven todas las conexiones mediante su grupo.
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @cid, 'READ'
+FROM guacamole_entity
+WHERE name = 'administrador' AND type = 'USER_GROUP';
+
+-- guacadmin mantiene tambien el permiso directo que tenia la semilla previa.
 INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
 SELECT entity_id, @cid, 'READ'
 FROM guacamole_entity
 WHERE name = 'guacadmin' AND type = 'USER';
+
+{% if u.rol == 'maestro' %}
+-- Los maestros comparten las conexiones propias de su rol.
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @cid, 'READ'
+FROM guacamole_entity
+WHERE name = 'maestro' AND type = 'USER_GROUP';
+{% endif %}
+
+{% if u.rol == 'alumno' %}
+-- Copia de observacion: apunta al mismo VNC, pero Guacamole bloquea teclado y
+-- raton con read-only=true. Solo maestro y administrador pueden verla.
+INSERT INTO guacamole_connection (connection_name, protocol)
+VALUES ('Observacion - {{ u.conexion }}', 'vnc');
+
+SET @observacion_cid = LAST_INSERT_ID();
+
+INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value) VALUES
+  (@observacion_cid, 'hostname', '{{ lab_ip_privada }}'),
+  (@observacion_cid, 'port',     '{{ 5900 + u.display }}'),
+  (@observacion_cid, 'color-depth', '16'),
+  (@observacion_cid, 'password', '{{ pw_vnc[u.nombre] }}'),
+  (@observacion_cid, 'read-only', 'true');
+
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @observacion_cid, 'READ'
+FROM guacamole_entity
+WHERE name = 'maestro' AND type = 'USER_GROUP';
+
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @observacion_cid, 'READ'
+FROM guacamole_entity
+WHERE name = 'administrador' AND type = 'USER_GROUP';
+
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT entity_id, @observacion_cid, 'READ'
+FROM guacamole_entity
+WHERE name = 'guacadmin' AND type = 'USER';
+{% endif %}
 
 {% endfor %}

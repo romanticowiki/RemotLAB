@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Reglas de copia para Android 12 y arriba (dataExtractionRules).
+     La app guarda el hash del PIN y los ajustes en el telefono y no deben
+     salir de el ni por la copia en la nube ni al migrar a otro telefono. Por
+     eso se excluye todo, en los dos canales. Lo que se pierde es solo
+     comodidad: al cambiar de telefono se instala y se configura de cero. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

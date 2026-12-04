@@ -1,0 +1,15 @@
+---
+- name: Recargar systemd para DNS dinamico
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Reiniciar timer de DNS dinamico
+  ansible.builtin.systemd_service:
+    name: aula-remota-dns.timer
+    enabled: true
+    state: restarted
+
+- name: Actualizar DNS de Cloudflare ahora
+  ansible.builtin.systemd_service:
+    name: aula-remota-dns.service
+    state: started

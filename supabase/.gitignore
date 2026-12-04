@@ -1,0 +1,8 @@
+# Variables reales: nunca al repositorio. La plantilla (.env.example) si.
+.env
+.env.*
+!.env.example
+
+# Estado del CLI de Supabase
+.branches/
+.temp/

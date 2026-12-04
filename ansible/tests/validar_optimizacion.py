@@ -45,6 +45,9 @@ def render_compose(proxy):
 
 
 def validar_compose():
+    guacamole_expuesto = cargar_yaml(
+        ROOT / "inventory/group_vars/lab/main.yml"
+    )["guacamole_expuesto"]
     for proxy in ("npm", "caddy"):
         compose = render_compose(proxy)
         servicios = compose["services"]
@@ -60,6 +63,18 @@ def validar_compose():
         valve = servicios["guacamole"]["environment"].get("REMOTE_IP_VALVE_ENABLED")
         assert valve == ("true" if proxy == "caddy" else None)
 
+        assert set(servicios["guacamole"]["networks"]) == {"frontal", "interna"}
+        assert servicios["db"]["networks"] == ["interna"]
+        assert servicios["guacd"]["networks"] == ["interna"]
+        assert servicios["npm"]["networks"] == ["frontal"]
+        assert servicios["caddy"]["networks"] == ["frontal"]
+        assert compose["networks"] == {
+            "frontal": {"driver": "bridge"},
+            "interna": {"driver": "bridge"},
+        }
+        assert servicios["guacamole"]["environment"]["BAN_ENABLED"] == "true"
+        assert "volumes" not in servicios["guacamole"]
+
         for servicio in servicios.values():
             assert servicio["logging"]["options"] == {
                 "max-size": "10m",
@@ -67,10 +82,18 @@ def validar_compose():
             }
 
         guac_ports = servicios["guacamole"]["ports"]
-        if proxy == "caddy":
+        if proxy == "caddy" or not guacamole_expuesto:
             assert guac_ports == ["127.0.0.1:8080:8080"]
         else:
             assert guac_ports == ["8080:8080"]
+
+    comprobar_ban = tarea(
+        "docker_stack", "Comprobar que auth-ban esta activo en el GUACAMOLE_HOME generado"
+    )
+    assert (
+        "/tmp/guacamole-home.*/extensions/guacamole-auth-ban.jar"
+        in comprobar_ban["ansible.builtin.command"]["cmd"]
+    )
 
 
 def tarea(role, nombre):
@@ -202,7 +225,7 @@ def validar_proxy_y_respaldo():
         ("npm", True, True, True, False, True),
         ("caddy", False, False, True, True, True),
         ("caddy", True, False, True, True, True),
-        ("caddy", True, True, True, False, True),
+        ("caddy", True, True, True, True, True),
         ("caddy", True, True, False, False, False),
     ]:
         estado = {

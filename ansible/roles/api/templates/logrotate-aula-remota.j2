@@ -1,0 +1,21 @@
+# Gestionado por Ansible (rol api).
+#
+# El requerimiento exige rotacion para que el fichero de auditoria no llene el
+# disco: la instancia solo tiene 30 GB y comparte volumen con las imagenes de
+# Docker y los proyectos de GNS3.
+{{ api_eventos_ruta }} {
+    daily
+    # Techo del fichero vivo DENTRO del dia: sin esto crecia sin limite hasta la
+    # rotacion de medianoche y /api/v1/actividad lo paginaba cada vez mas grande.
+    maxsize 20M
+    rotate {{ api_eventos_rotaciones }}
+    compress
+    delaycompress
+    missingok
+    notifempty
+
+    # La API mantiene el fichero abierto solo durante cada escritura, asi que
+    # no hace falta avisarla para que reabra: copytruncate seria innecesario y
+    # ademas puede perder lineas escritas entre la copia y el truncado.
+    create 0640 root root
+}

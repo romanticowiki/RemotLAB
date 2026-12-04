@@ -1,0 +1,222 @@
+-- ############################################################################
+-- Grupos, usuarios y permisos de Guacamole.
+--
+-- Requerimiento "Control de sesiones y roles diferenciados": tres perfiles
+-- (administrador, maestro, alumno) con permisos diferenciados, y una segunda
+-- conexion de SOLO LECTURA por cada escritorio de alumno para que el maestro
+-- pueda observar sin interactuar.
+--
+-- NO EDITAR A MANO: lo genera Ansible desde usuarios_lab en
+-- ansible/inventory/group_vars/lab/main.yml.
+--
+--
+-- POR QUE ESTE FICHERO NO VA EN docker-entrypoint-initdb.d
+-- --------------------------------------------------------
+-- MariaDB solo ejecuta esos scripts con el datadir VACIO. 02-conexiones.sql
+-- vive ahi y por eso su propio comentario advierte que anadir un usuario no
+-- sirve de nada sobre una base ya creada: habia que crearlos a mano por la
+-- interfaz web, que es justo el paso manual que el requerimiento quiere
+-- eliminar.
+--
+-- Este fichero lo aplica Ansible en CADA ejecucion, contra la base viva. Para
+-- que eso sea seguro, todo aqui es idempotente: cada tabla implicada tiene una
+-- clave unica y se usa INSERT ... ON DUPLICATE KEY / INSERT IGNORE. Volver a
+-- aplicarlo no duplica nada ni revoca nada.
+--
+--
+-- LA SAL ES DETERMINISTA, Y ES A PROPOSITO
+-- ----------------------------------------
+-- El esquema de Guacamole guarda password_hash = SHA256(password + HEX(sal)).
+-- El ejemplo oficial genera la sal con UUID(), que es aleatoria: con eso, cada
+-- ejecucion produciria un hash distinto para la misma contrasena, la tarea
+-- saldria "changed" siempre y se perderia la senal de idempotencia del
+-- playbook.
+--
+-- Aqui la sal se deriva de SHA256(nombre + salt_linux). Sigue siendo distinta
+-- por usuario -lo que impide comparar hashes entre cuentas y precalcular
+-- tablas-, pero es estable entre ejecuciones. salt_linux ya existe en
+-- secrets.yml y nunca sale del nodo de control.
+-- ############################################################################
+
+
+-- ---------------------------------------------------------------------------
+-- 1. Los tres grupos
+-- ---------------------------------------------------------------------------
+{% for grupo in guacamole_grupos %}
+-- {{ grupo.nombre }}: {{ grupo.descripcion }}
+INSERT INTO guacamole_entity (name, type)
+VALUES ('{{ grupo.nombre }}', 'USER_GROUP')
+ON DUPLICATE KEY UPDATE entity_id = entity_id;
+
+INSERT INTO guacamole_user_group (entity_id, disabled)
+SELECT entity_id, 0 FROM guacamole_entity
+ WHERE name = '{{ grupo.nombre }}' AND type = 'USER_GROUP'
+ON DUPLICATE KEY UPDATE disabled = 0;
+
+{% endfor %}
+
+-- ---------------------------------------------------------------------------
+-- 2. Un usuario por cada entrada de usuarios_lab, en su grupo
+-- ---------------------------------------------------------------------------
+{% for u in usuarios_lab %}
+{% set grupo_de = guacamole_grupo_por_rol[u.rol] %}
+-- {{ u.nombre }} ({{ u.rol }}) -> grupo {{ grupo_de }}
+INSERT INTO guacamole_entity (name, type)
+VALUES ('{{ u.nombre }}', 'USER')
+ON DUPLICATE KEY UPDATE entity_id = entity_id;
+
+SET @sal_{{ loop.index }} = UNHEX(SHA2(CONCAT('{{ u.nombre }}', '{{ salt_linux }}'), 256));
+
+INSERT INTO guacamole_user (entity_id, password_hash, password_salt, password_date)
+SELECT entity_id,
+       UNHEX(SHA2(CONCAT('{{ pw_guac[u.nombre] }}', HEX(@sal_{{ loop.index }})), 256)),
+       @sal_{{ loop.index }},
+       NOW()
+  FROM guacamole_entity
+ WHERE name = '{{ u.nombre }}' AND type = 'USER'
+ON DUPLICATE KEY UPDATE
+  password_hash = UNHEX(SHA2(CONCAT('{{ pw_guac[u.nombre] }}', HEX(@sal_{{ loop.index }})), 256)),
+  password_salt = @sal_{{ loop.index }};
+
+INSERT IGNORE INTO guacamole_user_group_member (user_group_id, member_entity_id)
+SELECT g.user_group_id, e.entity_id
+  FROM guacamole_user_group g
+  JOIN guacamole_entity ge ON ge.entity_id = g.entity_id
+  JOIN guacamole_entity e  ON e.name = '{{ u.nombre }}' AND e.type = 'USER'
+ WHERE ge.name = '{{ grupo_de }}' AND ge.type = 'USER_GROUP';
+
+{% endfor %}
+
+-- ---------------------------------------------------------------------------
+-- 3. Conexion de observacion por cada escritorio de alumno
+--
+-- Es una conexion aparte y no un permiso sobre la original porque read-only es
+-- un PARAMETRO de la conexion VNC, no un permiso: Guacamole decide si el
+-- cliente puede enviar teclado y raton por el valor de read-only de la
+-- conexion que abre. Un maestro que entrara por la conexion normal del alumno
+-- tendria control, no observacion.
+--
+-- Requiere -AlwaysShared en el servidor VNC, que ya esta puesto en
+-- vncserver.service.j2: sin eso, la segunda conexion desconectaria al alumno.
+-- ---------------------------------------------------------------------------
+{% for u in usuarios_lab if u.rol == 'alumno' %}
+-- Observacion de {{ u.conexion }}
+-- OJO CON ON DUPLICATE KEY AQUI: NO FUNCIONA.
+--
+-- guacamole_connection tiene UNIQUE (connection_name, parent_id), y parent_id
+-- es NULL en las conexiones de primer nivel. En MySQL y MariaDB dos NULL NO
+-- colisionan en un indice unico: la clave nunca se considera duplicada, el ON
+-- DUPLICATE KEY no se dispara y cada ejecucion insertaba otra fila identica.
+--
+-- El sintoma no aparece en este INSERT sino en el SET de abajo, con un
+-- "Subquery returns more than 1 row" que no apunta a la causa.
+--
+-- Por eso el alta va guardada con NOT EXISTS en vez de confiar en la clave.
+INSERT INTO guacamole_connection (connection_name, protocol)
+SELECT '{{ u.conexion }}{{ guacamole_sufijo_observar }}', 'vnc' FROM DUAL
+ WHERE NOT EXISTS (
+   SELECT 1 FROM (
+     SELECT connection_id FROM guacamole_connection
+      WHERE connection_name = '{{ u.conexion }}{{ guacamole_sufijo_observar }}'
+   ) AS ya
+ );
+
+-- MIN() como segunda red: si una ejecucion anterior dejo duplicados, esto
+-- devuelve un solo valor en lugar de abortar el fichero entero.
+SET @obs_{{ loop.index }} = (
+  SELECT MIN(connection_id) FROM guacamole_connection
+   WHERE connection_name = '{{ u.conexion }}{{ guacamole_sufijo_observar }}'
+);
+
+INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+VALUES
+  (@obs_{{ loop.index }}, 'hostname',    '{{ lab_ip_privada }}'),
+  (@obs_{{ loop.index }}, 'port',        '{{ 5900 + u.display }}'),
+  (@obs_{{ loop.index }}, 'color-depth', '16'),
+  (@obs_{{ loop.index }}, 'password',    '{{ pw_vnc[u.nombre] }}'),
+  -- El parametro que convierte esto en observacion.
+  (@obs_{{ loop.index }}, 'read-only',   'true')
+ON DUPLICATE KEY UPDATE parameter_value = VALUES(parameter_value);
+
+{% endfor %}
+
+-- ---------------------------------------------------------------------------
+-- 4. Permisos
+-- ---------------------------------------------------------------------------
+
+-- 4.1 Cada ALUMNO ve unicamente su propia conexion.
+--
+-- El permiso se da al usuario, no al grupo "alumnos": si se diera al grupo,
+-- todos los alumnos verian los escritorios de todos, que es exactamente lo que
+-- el requerimiento quiere evitar. El grupo existe para colgar de el lo que si
+-- es comun.
+{% for u in usuarios_lab if u.rol == 'alumno' %}
+INSERT IGNORE INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT e.entity_id, c.connection_id, 'READ'
+  FROM guacamole_entity e
+  JOIN guacamole_connection c ON c.connection_name = '{{ u.conexion }}'
+ WHERE e.name = '{{ u.nombre }}' AND e.type = 'USER';
+{% endfor %}
+
+-- 4.2 Cada MAESTRO ve su propio escritorio.
+{% for u in usuarios_lab if u.rol == 'maestro' %}
+INSERT IGNORE INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT e.entity_id, c.connection_id, 'READ'
+  FROM guacamole_entity e
+  JOIN guacamole_connection c ON c.connection_name = '{{ u.conexion }}'
+ WHERE e.name = '{{ u.nombre }}' AND e.type = 'USER';
+{% endfor %}
+
+-- 4.3 El GRUPO de maestros ve las conexiones de observacion.
+--
+-- Aqui si va al grupo: cualquier maestro debe poder observar a cualquier
+-- alumno, y asi anadir un maestro nuevo no obliga a repartir permisos otra vez.
+{% for u in usuarios_lab if u.rol == 'alumno' %}
+INSERT IGNORE INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT ge.entity_id, c.connection_id, 'READ'
+  FROM guacamole_entity ge
+  JOIN guacamole_connection c
+    ON c.connection_name = '{{ u.conexion }}{{ guacamole_sufijo_observar }}'
+ WHERE ge.name = '{{ guacamole_grupo_maestros }}' AND ge.type = 'USER_GROUP';
+{% endfor %}
+
+-- 4.4 El GRUPO de administradores tiene control completo de todas las
+-- conexiones, incluidas las que se creen despues por la interfaz web.
+INSERT IGNORE INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT ge.entity_id, c.connection_id, p.permission
+  FROM guacamole_entity ge
+  JOIN guacamole_connection c
+  JOIN (
+      SELECT 'READ' AS permission
+      UNION SELECT 'UPDATE'
+      UNION SELECT 'DELETE'
+      UNION SELECT 'ADMINISTER'
+  ) p
+ WHERE ge.name = '{{ guacamole_grupo_admin }}' AND ge.type = 'USER_GROUP';
+
+-- 4.5 Permisos de sistema del grupo de administradores.
+--
+-- No se incluye ADMINISTER del sistema: eso equivale a superusuario de
+-- Guacamole y ya lo tiene guacadmin. Un administrador de aula necesita crear
+-- conexiones y usuarios, no reconfigurar la instalacion.
+INSERT IGNORE INTO guacamole_system_permission (entity_id, permission)
+SELECT ge.entity_id, p.permission
+  FROM guacamole_entity ge
+  JOIN (
+      SELECT 'CREATE_CONNECTION' AS permission
+      UNION SELECT 'CREATE_USER'
+      UNION SELECT 'CREATE_USER_GROUP'
+  ) p
+ WHERE ge.name = '{{ guacamole_grupo_admin }}' AND ge.type = 'USER_GROUP';
+
+-- 4.6 Cada usuario puede leer su propia cuenta.
+--
+-- Sin esto Guacamole no puede mostrar el perfil ni permitir el cambio de
+-- contrasena, y el usuario ve un error al entrar a sus preferencias.
+{% for u in usuarios_lab %}
+INSERT IGNORE INTO guacamole_user_permission (entity_id, affected_user_id, permission)
+SELECT e.entity_id, usr.user_id, 'READ'
+  FROM guacamole_entity e
+  JOIN guacamole_user usr ON usr.entity_id = e.entity_id
+ WHERE e.name = '{{ u.nombre }}' AND e.type = 'USER';
+{% endfor %}

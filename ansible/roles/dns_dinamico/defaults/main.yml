@@ -1,0 +1,7 @@
+---
+# El token real vive en group_vars/lab/secrets.yml, que esta en .gitignore.
+dns_dinamico_cloudflare_api_token: "{{ cloudflare_api_token | default('') }}"
+dns_dinamico_cloudflare_zone_id: "{{ cloudflare_zone_id | default('') }}"
+dns_dinamico_nombre: "{{ lab_fqdn | default('') }}"
+dns_dinamico_ttl: "{{ cloudflare_dns_ttl | default(60) }}"
+dns_dinamico_intervalo: 5min

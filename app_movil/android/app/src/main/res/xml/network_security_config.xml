@@ -1,28 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Android 9 en adelante bloquea el trafico HTTP en claro. La API de supervision
-  y el portal de Guacamole viajan por HTTP mientras no esten publicados detras
-  del TLS de Nginx Proxy Manager.
+  Android 9 en adelante bloquea el trafico HTTP en claro, y aqui se deja
+  bloqueado: el token de sesion de Supabase ahora lleva permisos de
+  infraestructura (encender, apagar y reiniciar la instancia), asi que si
+  viajara en claro quien capture el trafico de la wifi podria usarlo para
+  controlar el laboratorio, no solo para leer metricas.
 
-  POR QUE ESTA PERMITIDO EN GENERAL Y NO SOLO PARA UN HOST
+  La app ya exige HTTPS en todos los caminos (Api._validarTransporte): la API,
+  la Lambda, el portal de Guacamole y la vigilancia nativa del encendido. La
+  unica excepcion es el loopback (localhost y 127.0.0.1), que la app permite
+  para desarrollo y no sale del telefono; por eso es lo unico que se permite
+  aqui en claro.
 
-  La direccion del servidor la teclea el administrador en Ajustes: cada
-  instancia del laboratorio tiene su propia IP. Con una lista fija de hosts, la
-  app instalada desde este APK solo funcionaria contra la instancia de quien la
-  compilo, y contra cualquier otra fallaria con un error de red imposible de
-  diagnosticar desde el telefono.
-
-  Es una deuda consciente, no un descuido: mientras esto siga en true, el token
-  viaja en claro. Quien capture el trafico puede leer metricas; no puede
-  modificar nada, porque la API no tiene ninguna operacion de escritura.
-
-  CUANDO LA API ESTE DETRAS DE HTTPS: pon cleartextTrafficPermitted en false.
-  No hace falta tocar nada mas en la app.
+  Antes esto estaba en true para que el administrador pudiera teclear una IP
+  con http:// en Ajustes. Para usar una instancia nueva hay que publicarla
+  detras de HTTPS (Nginx Proxy Manager); ya no se acepta http.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system"/>
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
 </network-security-config>

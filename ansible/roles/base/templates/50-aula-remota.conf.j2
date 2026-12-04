@@ -1,0 +1,28 @@
+# Gestionado por Ansible (rol base). Endurecimiento de sshd.
+#
+# PRECEDENCIA: sshd_config incluye /etc/ssh/sshd_config.d/*.conf al principio y
+# en SSH gana la PRIMERA aparicion de cada palabra clave. Por eso este fichero
+# se llama 50- y no 70-: tiene que ordenarse antes de
+# 60-cloudimg-settings.conf, que trae la imagen de Ubuntu, para que lo que se
+# declare aqui sea lo que manda.
+
+# Nadie entra como root: se entra como ubuntu y se escala con sudo, que deja
+# rastro en el journal.
+PermitRootLogin no
+
+# Solo clave. Sin esto, un ataque de fuerza bruta contra el 22 tiene algo que
+# probar; con esto, no.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+
+# Cierra las conexiones muertas. La contraparte del lado del cliente ya esta en
+# ansible.cfg (ServerAliveInterval=30 / CountMax=6); esto cierra el lado del
+# servidor, que es el que deja sesiones zombi consumiendo memoria cuando la red
+# del alumno se cae de golpe.
+ClientAliveInterval {{ sshd_keepalive_seg }}
+ClientAliveCountMax {{ sshd_keepalive_intentos }}
+
+# Menos margen para probar claves por conexion.
+MaxAuthTries {{ sshd_max_intentos }}
+LoginGraceTime {{ sshd_gracia_login_seg }}

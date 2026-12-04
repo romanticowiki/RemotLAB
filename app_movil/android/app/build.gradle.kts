@@ -1,8 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Firma de release. Si existe android/key.properties se firma con ese almacen;
+// si no, se sigue con la clave de depuracion para que `flutter build apk
+// --release` funcione hoy. Cambiar la firma obliga a desinstalar la app del
+// telefono (Android no actualiza sobre otra firma y se pierden PIN y ajustes),
+// por eso el cambio solo ocurre cuando alguien crea key.properties.
+val propiedadesFirma = Properties()
+val ficheroFirma = rootProject.file("key.properties")
+val hayFirmaPropia = ficheroFirma.exists()
+if (hayFirmaPropia) {
+    ficheroFirma.inputStream().use { propiedadesFirma.load(it) }
 }
 
 android {
@@ -30,11 +44,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hayFirmaPropia) {
+            create("release") {
+                // storeFile se resuelve desde android/app; usa ruta absoluta si el .jks esta fuera.
+                storeFile = file(propiedadesFirma.getProperty("storeFile"))
+                storePassword = propiedadesFirma.getProperty("storePassword")
+                keyAlias = propiedadesFirma.getProperty("keyAlias")
+                keyPassword = propiedadesFirma.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hayFirmaPropia) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

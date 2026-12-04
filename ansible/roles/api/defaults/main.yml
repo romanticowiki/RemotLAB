@@ -31,3 +31,40 @@ guac_url_interna: "http://127.0.0.1:8080/guacamole"
 # Puerto por el que el TELEFONO alcanza el portal. El nombre de host no se
 # configura: la API lo deduce de la cabecera Host de cada peticion.
 guac_puerto_publico: 8080
+
+##############################################################################
+# Supabase Auth: unica via de administrador (ARQUITECTURA-SUPABASE.md, 5 y 6)
+#
+# NADA de esto es un secreto, y por eso vive aqui y NO en secrets.yml:
+#   * La URL del proyecto es publica.
+#   * La clave publicable (sb_publishable_...) esta pensada para ir en el
+#     cliente; de hecho viaja dentro del APK. Lo que protege los datos son las
+#     politicas RLS y la funcion mi_sesion, no esconder esta clave.
+#   * Emisor y audiencia son valores que ya lleva cada JWT.
+# La clave de SERVICIO (service_role) y la contrasena de la base NO se usan
+# aqui y no deben aparecer jamas en este rol.
+##############################################################################
+supabase_url: "https://dhhwqxlrzimtiawosyrs.supabase.co"
+supabase_clave_publicable: "sb_publishable__gUGa612juoaft34Xa5GGw_9I3jrS56"
+supabase_emisor: "https://dhhwqxlrzimtiawosyrs.supabase.co/auth/v1"
+supabase_audiencia: "authenticated"
+
+# Fichero de auditoria en JSON por linea. Lo escribe la API y lo rota
+# logrotate, como exige el requerimiento "Registro de eventos en formato
+# JSON". La API corre como root, asi que 0640 basta para que el fichero no sea
+# legible por los usuarios del laboratorio: contiene quien accedio a que.
+api_eventos_ruta: /var/log/aula-remota/eventos.jsonl
+api_eventos_rotaciones: 14
+
+# Historial de avisos (SQLite). En /var/lib y no en /var/log: es estado que la
+# API relee al arrancar, no un registro que rote. Esta en el disco raiz, que
+# persiste cuando la instancia se detiene y se vuelve a iniciar (apagado de las
+# 22:30); solo un terminate lo borra. Contiene solo texto de avisos y el nombre
+# de quien los reconocio.
+api_avisos_ruta: /var/lib/aula-remota/avisos.db
+
+# Redes desde las que se acepta la cabecera X-Forwarded-For, separadas por
+# comas. Solo Caddy debe estar aqui. Ver el comentario de api.env.j2: si
+# "docker network inspect" muestra que la red frontal quedo fuera de este
+# rango, hay que poner la subred real en el inventario.
+api_proxy_confiable: "172.16.0.0/12"

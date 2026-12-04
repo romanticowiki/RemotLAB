@@ -1,0 +1,29 @@
+# Gestionado por Ansible (rol apagado).
+[Unit]
+Description=Aula Remota - decidir si la instancia debe apagarse
+Documentation=file:///opt/aula-remota/comprobar-apagado.py
+# Sin Guacamole no hay nada que consultar. No es un requisito duro: el script
+# ya trata el fallo como "actividad desconocida" y no apaga por inactividad.
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/aula-remota/comprobar-apagado.py
+
+# Las credenciales de Guacamole se reutilizan del fichero del rol api en vez
+# de duplicarse aqui: un solo sitio con el secreto, con permisos 0600.
+EnvironmentFile=/etc/aula-remota-api.env
+
+Environment=AR_APAGADO_ACTIVO={{ '1' if apagado_activo | bool else '0' }}
+Environment=AR_APAGADO_HORA={{ apagado_hora }}
+Environment=AR_APAGADO_TZ={{ apagado_tz }}
+Environment=AR_APAGADO_INACTIVIDAD_MIN={{ apagado_inactividad_min }}
+Environment=AR_APAGADO_GRACIA_MIN={{ apagado_gracia_min }}
+Environment=AR_APAGADO_MARGEN_MIN={{ apagado_margen_min }}
+Environment=AR_APAGADO_BANDERA={{ apagado_bandera }}
+Environment=AR_APAGADO_ESTADO={{ apagado_estado }}
+
+# Necesita root para shutdown, pero no necesita nada mas.
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

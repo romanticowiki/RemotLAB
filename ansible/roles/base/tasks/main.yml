@@ -119,6 +119,140 @@
 # Reinicio por actualizacion de kernel
 ##############################################################################
 
+# /proc ya esta montado por systemd antes de leer fstab, asi que esta entrada
+# no monta nada nuevo: fija las opciones con las que se remonta en cada
+# arranque. Por eso hace falta tambien el remonte inmediato de la tarea
+# siguiente, o el cambio no tendria efecto hasta reiniciar.
+- name: Asegurar que el agente de SSM esta activo
+  ansible.builtin.systemd_service:
+    name: "{{ ssm_servicio }}"
+    enabled: true
+    state: started
+  when: ssm_activo | bool
+
+- name: Ver si ya se forzo el reinicio del agente de SSM
+  ansible.builtin.stat:
+    path: "{{ ssm_marca_reinicio }}"
+    get_checksum: false
+    get_mime: false
+  register: base_ssm_marca
+  when: ssm_activo | bool
+
+# EL REINICIO ES NECESARIO, NO PRECAUTORIO.
+#
+# El agente lee las credenciales del perfil de instancia al arrancar. Si
+# Terraform asocia el perfil cuando la instancia ya estaba encendida -que es lo
+# que pasa al anadir Session Manager a un despliegue existente- el agente sigue
+# con el estado anterior, falla con "RequestManagedInstanceRoleToken ... status
+# code: 400" y la instancia NO aparece en describe-instance-information. El
+# sintoma enganya porque el servicio figura como "active" y los endpoints de
+# SSM responden.
+#
+# Se guarda una marca para que esto ocurra una sola vez y el playbook siga
+# dando changed=0 en las ejecuciones siguientes.
+- name: Reiniciar el agente de SSM para que tome el perfil de instancia
+  ansible.builtin.systemd_service:
+    name: "{{ ssm_servicio }}"
+    state: restarted
+  when:
+    - ssm_activo | bool
+    - not base_ssm_marca.stat.exists
+
+- name: Dejar la marca del reinicio del agente
+  ansible.builtin.copy:
+    dest: "{{ ssm_marca_reinicio }}"
+    content: |
+      El agente de SSM se reinicio una vez para que tomara las credenciales del
+      perfil de instancia asociado por Terraform. Borra este fichero si vuelves
+      a cambiar el perfil IAM de la instancia: el agente necesitara otro
+      reinicio para verlo.
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - ssm_activo | bool
+    - not base_ssm_marca.stat.exists
+
+- name: Declarar hidepid en /etc/fstab
+  ansible.posix.mount:
+    path: /proc
+    src: proc
+    fstype: proc
+    opts: "defaults,hidepid={{ hidepid_nivel }}"
+    state: present
+  when: hidepid_activo | bool
+  register: base_hidepid_fstab
+
+# state=remounted siempre informa "changed", asi que se condiciona a que la
+# entrada de fstab haya cambiado de verdad: de lo contrario cada ejecucion
+# saldria modificada y se perderia la senal de idempotencia del playbook.
+- name: Aplicar hidepid sin esperar al reinicio
+  ansible.posix.mount:
+    path: /proc
+    src: proc
+    fstype: proc
+    opts: "defaults,hidepid={{ hidepid_nivel }}"
+    state: remounted
+  when:
+    - hidepid_activo | bool
+    - base_hidepid_fstab is changed
+
+- name: Comprobar que hidepid quedo activo
+  ansible.builtin.command:
+    cmd: findmnt -no OPTIONS /proc
+  register: base_hidepid_estado
+  changed_when: false
+  # Se acepta cualquiera de las dos formas: el kernel 6.8 devuelve
+  # "hidepid=invisible" para el nivel 2, no "hidepid=2".
+  failed_when: >-
+    ('hidepid=' ~ (hidepid_nivel | string)) not in base_hidepid_estado.stdout
+    and
+    ('hidepid=' ~ hidepid_nombres[hidepid_nivel | string])
+      not in base_hidepid_estado.stdout
+  when: hidepid_activo | bool
+
+# La API lee /proc para la CPU y la memoria. Corre como root, asi que hidepid
+# no deberia afectarle, pero conviene comprobarlo aqui y no descubrirlo cuando
+# el panel empiece a mostrar ceros.
+- name: Comprobar que la supervision sigue viendo los procesos
+  ansible.builtin.shell:
+    cmd: set -o pipefail && ps -eo pid,user,comm | wc -l
+    executable: /bin/bash
+  register: base_hidepid_ps
+  changed_when: false
+  failed_when: base_hidepid_ps.stdout | int < 20
+  when: hidepid_activo | bool
+
+- name: Endurecer la configuracion de sshd
+  ansible.builtin.template:
+    src: 50-aula-remota.conf.j2
+    dest: /etc/ssh/sshd_config.d/50-aula-remota.conf
+    owner: root
+    group: root
+    mode: "0644"
+    # Un sshd_config roto deja la instancia inaccesible y el puerto 22 solo se
+    # recupera desde la consola de AWS. Con validate, un error de sintaxis hace
+    # fallar la tarea y el fichero no llega a escribirse.
+    validate: /usr/sbin/sshd -t -f %s
+    backup: true
+  when: sshd_endurecer | bool
+  notify: recargar sshd
+
+- name: Aplicar la recarga de sshd antes de seguir
+  ansible.builtin.meta: flush_handlers
+
+# Si la recarga hubiera dejado sshd sin arrancar, esto lo dice ahora, mientras
+# la conexion actual sigue viva, en vez de en la siguiente ejecucion cuando ya
+# no se pueda entrar.
+# state=started en vez de leer "systemctl is-active": si la recarga hubiera
+# dejado sshd parado, esto lo levanta ademas de avisar, y sale "changed" para
+# que quede constancia de que hizo falta.
+- name: Comprobar que sshd sigue en pie tras la recarga
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: started
+  when: sshd_endurecer | bool
+
 - name: Comprobar si hace falta reiniciar
   ansible.builtin.stat:
     path: /var/run/reboot-required

@@ -50,3 +50,32 @@ coverage/
 .DS_Store
 Thumbs.db
 
+# --- Anadido el 4 de diciembre de 2026, al poner el repositorio al dia ---
+
+# Dependencias y compilados de la landing y del sitio (Next.js)
+node_modules/
+.next/
+*.tsbuildinfo
+lighthouse-results/
+
+# Documento interno de entrega: cita un identificador de clave de AWS.
+PASOS-ENTREGA.md
+
+# Evidencias con datos personales (nombres de usuario, pantallas del telefono)
+capturas_telefono/
+evidencia-*.png
+
+# Cache de herramientas
+.ansible/
+.pytest_cache/
+
+# Copias de seguridad y volcados: llevan lo mismo que el original
+*.respaldo-*
+*.bak
+*.tar.gz
+
+# La landing NO vive aqui: tiene su propio repositorio,
+# github.com/romanticowiki/LandingPage-  (carpeta sitio/).
+# landing/ es una copia antigua de esa misma pagina.
+sitio/
+landing/

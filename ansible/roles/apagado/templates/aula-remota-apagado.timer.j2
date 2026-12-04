@@ -1,0 +1,15 @@
+# Gestionado por Ansible (rol apagado).
+[Unit]
+Description=Aula Remota - comprobar apagado cada {{ apagado_intervalo_min }} min
+
+[Timer]
+# OnBootSec no hace falta como periodo de gracia (el script mide el uptime por
+# su cuenta), pero evita una comprobacion en medio del arranque, cuando Docker
+# todavia esta levantando los contenedores.
+OnBootSec={{ apagado_intervalo_min }}min
+OnUnitActiveSec={{ apagado_intervalo_min }}min
+AccuracySec=30s
+Unit=aula-remota-apagado.service
+
+[Install]
+WantedBy=timers.target

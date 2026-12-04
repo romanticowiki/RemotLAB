@@ -16,6 +16,9 @@
 [Server]
 host = 127.0.0.1
 port = {{ item.gns3_puerto }}
+auth = True
+user = {{ item.nombre }}
+password = {{ pw_gns3[item.nombre] }}
 console_start_port_range = {{ item.consola[0] }}
 console_end_port_range = {{ item.consola[1] }}
 udp_start_port_range = {{ item.udp[0] }}

@@ -1,0 +1,12 @@
+[Unit]
+Description=Aula Remota - comprobar periodicamente el DNS dinamico
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec={{ dns_dinamico_intervalo }}
+RandomizedDelaySec=15s
+Persistent=true
+Unit=aula-remota-dns.service
+
+[Install]
+WantedBy=timers.target

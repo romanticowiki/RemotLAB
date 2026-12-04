@@ -1,0 +1,8 @@
+---
+- name: Recargar sshd
+  listen: recargar sshd
+  # reloaded y no restarted: un restart corta las conexiones abiertas, y una de
+  # ellas es la que esta ejecutando este mismo playbook.
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded

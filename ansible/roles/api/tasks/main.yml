@@ -1,7 +1,7 @@
 ##############################################################################
 # Rol: api
 #
-# API de solo lectura que alimenta la app movil de supervision.
+# API de supervision y control que alimenta la app movil.
 #
 # Se ejecuta como servicio systemd en el HOST, no en un contenedor. Necesita
 # leer /proc, consultar systemd y hablar con el socket de Docker: meterlo en
@@ -31,6 +31,26 @@
       Falta guac_supervisor_password en secrets.yml (minimo 16 caracteres).
       Generala con:  openssl rand -base64 24
     success_msg: "Contrasena del usuario supervisor cargada"
+    quiet: true
+
+# Sin estas cuatro variables la API arranca igual y el despliegue sale verde,
+# pero identidad_token no puede verificar ningun JWT y TODO inicio de sesion
+# del administrador responde 503. El fallo aparece en el telefono, horas
+# despues, y no en el despliegue. Mejor que falle aqui.
+- name: Comprobar la configuracion de Supabase Auth
+  ansible.builtin.assert:
+    that:
+      - supabase_url is defined and supabase_url | length > 0
+      - supabase_clave_publicable is defined and supabase_clave_publicable | length > 0
+      - supabase_emisor is defined and supabase_emisor | length > 0
+      - supabase_audiencia is defined and supabase_audiencia | length > 0
+      - supabase_url is match('^https://[a-z0-9]+\.supabase\.co$')
+      - supabase_clave_publicable is match('^sb_publishable_')
+    fail_msg: >-
+      Falta o es invalida la configuracion de Supabase Auth. Los cuatro valores
+      viven en roles/api/defaults/main.yml y son publicos. La clave debe ser la
+      publicable (sb_publishable_...), nunca la de servicio (service_role).
+    success_msg: "Configuracion de Supabase Auth cargada"
     quiet: true
 
 ##############################################################################
@@ -65,6 +85,74 @@
     group: root
     mode: "0755"
 
+# Sin este directorio la API no puede escribir la auditoria. No se crea con el
+# fichero ya dentro a proposito: la API lo abre en modo append y lo crea ella
+# en la primera accion, de modo que un fichero vacio no se confunde con "hubo
+# actividad y no quedo registrada".
+- name: Crear el directorio del registro de eventos
+  ansible.builtin.file:
+    path: "{{ api_eventos_ruta | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# Historial de avisos. Va antes de instalar la unit: ReadWritePaths apunta a
+# este directorio y systemd se niega a arrancar el servicio (NAMESPACE) si no
+# existe. root:root 0750 igual que el registro de eventos: dentro hay nombres
+# de quien reconocio cada aviso. El fichero de la base lo crea la API con su
+# UMask (0027 => 0640) en el primer arranque.
+- name: Crear el directorio del historial de avisos
+  ansible.builtin.file:
+    path: "{{ api_avisos_ruta | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# La unit fija UMask=0027 para los ficheros nuevos, pero un despliegue sobre
+# una instancia donde la API ya habia escrito deja el fichero con el modo
+# anterior hasta la primera rotacion.
+- name: Comprobar si el registro de eventos ya existe
+  ansible.builtin.stat:
+    path: "{{ api_eventos_ruta }}"
+    get_checksum: false
+    get_mime: false
+  register: api_eventos_stat
+
+- name: Corregir los permisos del registro de eventos existente
+  ansible.builtin.file:
+    path: "{{ api_eventos_ruta }}"
+    state: file
+    owner: root
+    group: root
+    mode: "0640"
+  when: api_eventos_stat.stat.exists
+
+- name: Configurar la rotacion del registro de eventos
+  ansible.builtin.template:
+    src: logrotate-aula-remota.j2
+    dest: /etc/logrotate.d/aula-remota
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "/usr/sbin/logrotate --debug %s"
+
+# Verificacion de los JWT de Supabase (ES256). Por apt y NO por pip ni venv: la
+# unit usa /usr/bin/python3 del sistema, y asi las actualizaciones de seguridad
+# llegan con unattended-upgrades. En Ubuntu 22.04 (jammy) es PyJWT 2.3.0, que
+# se probo con el JWKS real del proyecto. Si estos paquetes faltaran, la API
+# arranca igual pero RECHAZA los JWT (503): nunca los acepta por omision.
+- name: Instalar las bibliotecas de verificacion de JWT
+  ansible.builtin.apt:
+    name:
+      - python3-jwt
+      - python3-cryptography
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  notify: reiniciar api
+
 - name: Instalar el servidor de la API
   ansible.builtin.copy:
     src: api.py
@@ -72,6 +160,17 @@
     owner: root
     group: root
     mode: "0755"
+  notify: reiniciar api
+
+# api.py lo carga desde su propio directorio. Es copia byte a byte del
+# canonico lambda/autorizacion_supabase.py (lo vigila tests/).
+- name: Instalar el modulo de autorizacion con Supabase
+  ansible.builtin.copy:
+    src: autorizacion_supabase.py
+    dest: /opt/aula-remota-api/autorizacion_supabase.py
+    owner: root
+    group: root
+    mode: "0644"
   notify: reiniciar api
 
 # El token va en un fichero de entorno aparte, con permisos 0600, y NO dentro
@@ -122,6 +221,13 @@
   retries: 12
   delay: 3
 
+# El token estatico YA NO es administrador: es una identidad de servicio con
+# solo dos permisos (infraestructura.consultar y despliegue.comprobar). Las
+# comprobaciones siguientes (/estado y /comprobar-escritorio) son exactamente
+# lo que ese ambito permite; si se anade aqui una llamada a otra ruta,
+# devolvera 403. En particular el token YA NO abre escritorios: pedir
+# /api/v1/escritorio con el devolvia una URL con la sesion de supervisor
+# iniciada y dejaba un "acceso" falso en la auditoria en cada despliegue.
 - name: Comprobar que el token protege los endpoints
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ api_puerto }}/api/v1/estado"
@@ -138,13 +244,30 @@
   changed_when: false
   no_log: true
 
+- name: Comprobar que el estado conserva propietario y congelacion
+  vars:
+    api_conexion_prueba: >-
+      {{ api_estado.json.sesiones.conexiones
+         | selectattr('conexion', 'equalto', usuarios_lab[0].conexion)
+         | first }}
+  ansible.builtin.assert:
+    that:
+      - api_conexion_prueba.propietario == usuarios_lab[0].nombre
+      - api_conexion_prueba.congelado is boolean
+    fail_msg: >-
+      La API no informa propietario/congelado para {{ usuarios_lab[0].conexion }}.
+      La app perderia Descongelar cuando Guacamole cierre una sesion congelada.
+    success_msg: "Estado de congelacion recuperable desde la app"
+
 # Prueba de extremo a extremo del escritorio remoto: si esto devuelve 200, la
 # API supo hablar con Guacamole, supo autenticarse como supervisor y supo
 # encontrar la conexion. Es la comprobacion que evita descubrir en el telefono,
 # delante de alguien, que el usuario de Guacamole no se creo.
-- name: Comprobar que la API puede abrir un escritorio
+# Va por una ruta propia que NO entrega la URL ni el token de Guacamole y NO
+# escribe nada en la auditoria (no es el acceso de ninguna persona).
+- name: Comprobar que la API puede llegar al escritorio
   ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ api_puerto }}/api/v1/escritorio?conexion={{ usuarios_lab[0].conexion | urlencode }}"
+    url: "http://127.0.0.1:{{ api_puerto }}/api/v1/comprobar-escritorio?conexion={{ usuarios_lab[0].conexion | urlencode }}"
     headers:
       Authorization: "Bearer {{ api_token }}"
     status_code: 200
@@ -152,17 +275,34 @@
   changed_when: false
   no_log: true
 
+# Lo contrario tambien se comprueba: el token del despliegue no puede abrir un
+# escritorio. Si alguien le devuelve escritorios.observar, el despliegue falla
+# aqui y no meses despues en una auditoria. El 403 lo da la puerta de permisos
+# antes de llegar al manejador, asi que NO genera ninguna sesion de supervisor
+# ni pide nada a Guacamole.
+#   OJO: si DEJA una linea en la auditoria, una por despliegue, de la forma
+#   accion "observar" / resultado "rechazado" / motivo "sin_permiso" a nombre
+#   del actor del token. Es correcto (la auditoria registra intentos, y para eso
+#   esta), pero conviene saberlo al leer eventos.jsonl: esas lineas son de este
+#   playbook, no de una persona. Medido el 4 de diciembre de 2026, ver
+#   cierre/DESPLIEGUE-4-DIC.md.
+- name: Comprobar que el token del despliegue no abre escritorios
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ api_puerto }}/api/v1/escritorio?conexion={{ usuarios_lab[0].conexion | urlencode }}"
+    headers:
+      Authorization: "Bearer {{ api_token }}"
+    status_code: 403
+  changed_when: false
+  no_log: true
+
 - name: Resumen de la API
   ansible.builtin.debug:
     msg:
-      - "API escuchando en {{ api_host }}:{{ api_puerto }}"
+      - "API interna escuchando en {{ api_host }}:{{ api_puerto }}"
+      - "Acceso movil: https://{{ lab_fqdn }}/api/ (sin exponer {{ api_puerto }})"
       - "Estado que reporta: {{ api_estado.json.estado_texto }}"
       - "Servicios vigilados: {{ api_estado.json.servicios | length }}"
       - "Conexiones: {{ api_estado.json.sesiones.activas }} de {{ api_estado.json.sesiones.limite }} en uso"
       - "Escritorio remoto: OK para {{ usuarios_lab[0].conexion }}"
-      - ""
-      - "La app movil necesita DOS puertos abiertos: {{ api_puerto }} para los"
-      - "datos y {{ guac_puerto_publico }} para ver el escritorio."
-      - ""
-      - "Publica la API por el proxy TLS y cierra {{ api_puerto }} en el"
-      - "security group cuando la app ya consuma https://{{ lab_fqdn }}."
+      - "API y escritorios salen por HTTPS/443 mediante Caddy."
+      - "Los puertos directos {{ api_puerto }}/{{ guac_puerto_publico }} deben permanecer cerrados."

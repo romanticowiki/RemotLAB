@@ -1,0 +1,28 @@
+---
+# Apagado automatico. Requerimiento "Apagado automatico y encendido bajo
+# demanda" (prioridad alta, fecha pedida 28/11/2026).
+apagado_activo: true
+
+# Hora local a la que se apaga si sigue encendida.
+apagado_hora: "22:30"
+
+# ZONA HORARIA EXPLICITA. La instancia corre en UTC: comparar contra la hora
+# del sistema apagaria a las 22:30 UTC = 16:30 en Mexico, en plena clase.
+apagado_tz: "America/Mexico_City"
+
+# Minutos sin sesiones activas antes de apagar.
+apagado_inactividad_min: 40
+
+# Margen tras el encendido antes de tomar cualquier decision. Sin esto, la
+# instancia que enciende la Lambda se apagaria antes de que llegue el primer
+# usuario.
+apagado_gracia_min: 15
+
+# Aviso previo de shutdown, para que una sesion en curso vea el mensaje.
+apagado_margen_min: 2
+
+# Cada cuanto se comprueba.
+apagado_intervalo_min: 5
+
+apagado_bandera: /etc/aula-remota/no-apagar
+apagado_estado: /var/lib/aula-remota/ultima-actividad

@@ -1,10 +1,9 @@
 ##############################################################################
 # Gestionado por Ansible (rol docker_stack). No editar a mano en el host.
 #
-# UN SOLO proyecto de compose para todos los servicios. Esto importa: compose
-# crea una red por defecto compartida entre ellos, y por eso Nginx Proxy
-# Manager puede resolver "guacamole_web" por nombre de contenedor sin publicar
-# ningun puerto.
+# UN SOLO proyecto de compose, pero con dos zonas de red. Los proxies solo
+# comparten la red frontal con Guacamole; MariaDB y guacd quedan en la red
+# interna y no son alcanzables directamente desde Caddy/NPM.
 #
 # Las imagenes van fijadas por DIGEST, no por tag. Es el conjunto exacto
 # que estaba corriendo cuando se genero el dump de la base de datos. Con
@@ -28,6 +27,8 @@ services:
     container_name: guacd
     restart: always
     logging: *logging-aularemota
+    networks:
+      - interna
 
   # La base de datos: autenticacion y permisos (RBAC) de Guacamole.
   db:
@@ -35,6 +36,8 @@ services:
     container_name: guacamole_db
     restart: always
     logging: *logging-aularemota
+    networks:
+      - interna
     environment:
       MYSQL_ROOT_PASSWORD: "{{ mysql_root_password }}"
       MYSQL_DATABASE: "{{ mysql_database }}"
@@ -55,6 +58,9 @@ services:
     restart: always
     mem_limit: "{{ guacamole_mem_limit }}"
     logging: *logging-aularemota
+    networks:
+      - frontal
+      - interna
     ports:
 {% if guacamole_expuesto | default(false) and proxy_activo != 'caddy' %}
       # Publicado en todas las interfaces porque la app movil abre el portal
@@ -81,6 +87,10 @@ services:
       MYSQL_USER: "{{ mysql_user }}"
       MYSQL_PASSWORD: "{{ mysql_user_password }}"
       JAVA_OPTS: "{{ guacamole_java_opts }}"
+      # El entrypoint generico habilita las extensiones por prefijo. La imagen
+      # fijada incluye /opt/guacamole/environment/BAN_/ y este selector enlaza
+      # su JAR al GUACAMOLE_HOME temporal sin montar ni ocultar ese directorio.
+      BAN_ENABLED: "true"
 {% if proxy_activo == 'caddy' %}
       # Solo confiar en cabeceras cuando el 8080 esta aislado en loopback.
       REMOTE_IP_VALVE_ENABLED: "true"
@@ -96,6 +106,8 @@ services:
     restart: always
     profiles: ["npm"]
     logging: *logging-aularemota
+    networks:
+      - frontal
 {% if proxy_activo == 'npm' %}
     ports:
       # El 80 abierto es obligatorio para la validacion HTTP-01 de Let's
@@ -118,6 +130,11 @@ services:
     restart: always
     profiles: ["caddy"]
     logging: *logging-aularemota
+    networks:
+      - frontal
+    extra_hosts:
+      # Permite publicar la API del host por /api/ sin exponer el puerto 8000.
+      - "host.docker.internal:host-gateway"
 {% if proxy_activo == 'caddy' %}
     ports:
       - "80:80"
@@ -129,3 +146,12 @@ services:
       - ./caddy_config:/config
     depends_on:
       - guacamole
+
+networks:
+  frontal:
+    driver: bridge
+  interna:
+    # No se usa "internal: true": guacd necesita alcanzar los VNC que
+    # escuchan en la IP privada del host. La separacion se logra por membresia:
+    # solo Guacamole pertenece a ambas redes.
+    driver: bridge

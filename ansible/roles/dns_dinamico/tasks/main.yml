@@ -1,0 +1,71 @@
+---
+- name: Validar la configuracion del DNS dinamico
+  ansible.builtin.assert:
+    that:
+      - dns_dinamico_cloudflare_api_token | length >= 40
+      - dns_dinamico_cloudflare_zone_id is match('^[0-9a-f]{32}$')
+      - dns_dinamico_nombre | length > 3
+      - dns_dinamico_ttl | int >= 60
+      - dns_dinamico_ttl | int <= 86400
+    fail_msg: >-
+      Configura cloudflare_api_token en secrets.yml y revisa
+      cloudflare_zone_id, lab_fqdn y cloudflare_dns_ttl.
+  no_log: true
+
+- name: Crear el directorio privado de configuracion
+  ansible.builtin.file:
+    path: /etc/aula-remota
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Instalar el actualizador de DNS de Cloudflare
+  ansible.builtin.copy:
+    src: actualizar_dns_cloudflare.py
+    dest: /usr/local/sbin/actualizar_dns_cloudflare.py
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Actualizar DNS de Cloudflare ahora
+
+- name: Instalar las credenciales privadas del DNS dinamico
+  ansible.builtin.template:
+    src: dns-cloudflare.env.j2
+    dest: /etc/aula-remota/cloudflare-dns.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Actualizar DNS de Cloudflare ahora
+
+- name: Instalar el servicio de DNS dinamico
+  ansible.builtin.template:
+    src: aula-remota-dns.service.j2
+    dest: /etc/systemd/system/aula-remota-dns.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Recargar systemd para DNS dinamico
+    - Actualizar DNS de Cloudflare ahora
+
+- name: Instalar el timer de autocorreccion DNS
+  ansible.builtin.template:
+    src: aula-remota-dns.timer.j2
+    dest: /etc/systemd/system/aula-remota-dns.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Recargar systemd para DNS dinamico
+    - Reiniciar timer de DNS dinamico
+
+- name: Aplicar unidades nuevas antes de arrancar el timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Mantener activo el timer de DNS dinamico
+  ansible.builtin.systemd_service:
+    name: aula-remota-dns.timer
+    enabled: true
+    state: started

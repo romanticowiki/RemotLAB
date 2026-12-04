@@ -93,6 +93,11 @@
     - role: base
       tags: [base]
 
+    # Mantiene lab.aulasremotas.net apuntando a la IPv4 publica efimera. Se
+    # instala al principio para recuperar el nombre incluso tras stop/start.
+    - role: dns_dinamico
+      tags: [dns]
+
     # Ajustes del host que deben existir antes de crear los contenedores.
     - role: tuning_host
       tags: [tuning]
@@ -121,6 +126,11 @@
     # VNC, asi que necesita que ya existan.
     - role: api
       tags: [api]
+
+    # Despues de api: reutiliza /etc/aula-remota-api.env para las credenciales
+    # con las que consulta las sesiones activas de Guacamole.
+    - role: apagado
+      tags: [apagado]
 
   post_tasks:
     # Va al final, cuando ya se ha instalado TODO.

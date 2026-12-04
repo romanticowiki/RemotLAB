@@ -1,7 +1,13 @@
 ---
 - name: Recargar caddy
   listen: recargar caddy
-  ansible.builtin.command: >-
-    docker exec caddy caddy reload --config /etc/caddy/Caddyfile
-  changed_when: true
+  # El Caddyfile es un bind mount de un solo archivo. El template de Ansible
+  # lo reemplaza atomically y el contenedor conserva el inode anterior; al
+  # recrearlo toma el fichero nuevo y no vuelve a una configuracion obsoleta.
+  community.docker.docker_compose_v2:
+    project_src: "{{ compose_dir }}"
+    state: present
+    recreate: always
+    services: [caddy]
+    profiles: [caddy]
   when: proxy_activo == 'caddy'

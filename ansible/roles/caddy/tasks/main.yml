@@ -23,10 +23,10 @@
 
 - name: Determinar si hay una transicion de proxy
   ansible.builtin.set_fact:
+    # results[1] corresponde a nginx_proxy por el orden del loop. Aunque NPM
+    # este detenido, sus datos y certificados siguen requiriendo respaldo.
     caddy_requiere_respaldo: >-
-      {{ proxy_activo == 'caddy' and not
-         (caddy_contenedores_previos.results[0].exists and
-          caddy_contenedores_previos.results[0].container.State.Running) }}
+      {{ proxy_activo == 'caddy' and caddy_contenedores_previos.results[1].exists }}
     caddy_proxy_inactivo_existe: >-
       {{ caddy_contenedores_previos.results[0 if proxy_activo == 'npm' else 1].exists }}
 

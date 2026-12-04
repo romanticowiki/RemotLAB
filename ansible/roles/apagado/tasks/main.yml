@@ -1,0 +1,182 @@
+##############################################################################
+# Rol: apagado
+#
+# Apagado programado (22:30) y por inactividad (40 min sin sesiones).
+# El encendido bajo demanda es una Lambda que vive fuera de la instancia y no
+# se gestiona aqui.
+#
+# Para desactivarlo antes de una demostracion:
+#   sudo touch /etc/aula-remota/no-apagar
+##############################################################################
+---
+
+- name: Validar los parametros de apagado
+  ansible.builtin.assert:
+    that:
+      - apagado_hora is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+      - apagado_inactividad_min | int > 0
+      - apagado_gracia_min | int > 0
+      - apagado_intervalo_min | int > 0
+      # La gracia tiene que ser mayor que el intervalo o la primera
+      # comprobacion tras el arranque ya decidiria sobre una maquina que
+      # todavia esta levantando contenedores.
+      - apagado_gracia_min | int > apagado_intervalo_min | int
+      # Si el intervalo fuera mayor que la inactividad, el contador saltaria de
+      # cero a "pasado el limite" sin ninguna comprobacion intermedia.
+      - apagado_inactividad_min | int >= apagado_intervalo_min | int
+    fail_msg: >-
+      Parametros de apagado incoherentes. Revisa apagado_hora (HH:MM),
+      apagado_gracia_min > apagado_intervalo_min y
+      apagado_inactividad_min >= apagado_intervalo_min.
+    success_msg: >-
+      Apagado a las {{ apagado_hora }} ({{ apagado_tz }}) y tras
+      {{ apagado_inactividad_min }} min sin sesiones; se comprueba cada
+      {{ apagado_intervalo_min }} min con {{ apagado_gracia_min }} min de
+      gracia.
+
+# El rol api escribe aqui las credenciales de Guacamole. Si no existe, el
+# script no podria preguntar por las sesiones activas y se quedaria apagando
+# solo por hora, en silencio.
+- name: Comprobar que existe el fichero de entorno de la API
+  ansible.builtin.stat:
+    path: /etc/aula-remota-api.env
+    get_checksum: false
+    get_mime: false
+  register: apagado_env_api
+
+- name: Exigir que el rol api se haya ejecutado antes
+  ansible.builtin.assert:
+    that: apagado_env_api.stat.exists
+    fail_msg: >-
+      Falta /etc/aula-remota-api.env, que aporta las credenciales con las que
+      este rol consulta las sesiones activas de Guacamole. Ejecuta antes:
+      ansible-playbook site.yml --tags api
+
+- name: Crear los directorios de configuracion y estado
+  ansible.builtin.file:
+    path: "{{ item.ruta }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.modo }}"
+  loop:
+    - { ruta: /etc/aula-remota, modo: "0755" }
+    - { ruta: /opt/aula-remota, modo: "0755" }
+    - { ruta: "{{ apagado_estado | dirname }}", modo: "0750" }
+  loop_control:
+    label: "{{ item.ruta }}"
+
+# Fuente de verdad del dato que muestra la API (/api/v1/estado, bloque
+# "apagado"): los mismos valores que recibe el script por la unidad systemd.
+# La API es un fichero estatico y no puede interpolar variables de Ansible, asi
+# que lo lee en tiempo de ejecucion. No necesita handler: lo lee en cada
+# peticion.
+- name: Publicar la configuracion de apagado para la API
+  ansible.builtin.copy:
+    content: >-
+      {{ {
+        'activo': apagado_activo | bool,
+        'hora': apagado_hora,
+        'tz': apagado_tz,
+        'inactividad_min': apagado_inactividad_min | int,
+        'gracia_min': apagado_gracia_min | int,
+        'bandera': apagado_bandera
+      } | to_nice_json }}
+    dest: /etc/aula-remota/apagado.json
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Instalar el script de comprobacion
+  ansible.builtin.copy:
+    src: comprobar-apagado.py
+    dest: /opt/aula-remota/comprobar-apagado.py
+    owner: root
+    group: root
+    mode: "0750"
+  notify: recargar systemd
+
+- name: Comprobar que el script no tiene errores de sintaxis
+  ansible.builtin.command:
+    cmd: /usr/bin/python3 -m py_compile /opt/aula-remota/comprobar-apagado.py
+  changed_when: false
+
+# zoneinfo necesita la base de datos de zonas. Viene en Ubuntu, pero si
+# faltara el script no podria convertir la hora y dejaria de apagar por hora
+# sin que nadie lo notase.
+- name: Comprobar que la zona horaria configurada existe
+  ansible.builtin.command:
+    cmd: >-
+      /usr/bin/python3 -c
+      "from zoneinfo import ZoneInfo; ZoneInfo('{{ apagado_tz }}')"
+  changed_when: false
+
+- name: Instalar la unidad y el temporizador
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - aula-remota-apagado.service
+    - aula-remota-apagado.timer
+  notify: recargar systemd
+
+- name: Aplicar los cambios de unidades antes de activar el temporizador
+  ansible.builtin.meta: flush_handlers
+
+- name: Activar el temporizador
+  ansible.builtin.systemd_service:
+    name: aula-remota-apagado.timer
+    enabled: "{{ apagado_activo | bool }}"
+    state: "{{ 'started' if apagado_activo | bool else 'stopped' }}"
+
+# Ejecucion en seco para que un error de credenciales, de URL o de zona
+# horaria salga ahora, en el despliegue, y no a las 22:30 sin nadie mirando.
+#
+# AR_APAGADO_SIMULAR recorre toda la logica -incluida la consulta real a la
+# API de Guacamole- pero no ejecuta shutdown ni toca la marca de estado.
+# La hora se pone imposible para que la prueba llegue al mecanismo de
+# inactividad, que es el que de verdad interesa validar.
+#
+# El fichero de entorno se carga con "source" en vez de pasar las variables en
+# la linea de comandos: asi la contrasena de Guacamole no aparece en la tabla
+# de procesos ni en la salida de Ansible.
+- name: Probar el script en modo simulacion
+  ansible.builtin.shell:
+    cmd: |
+      set -a
+      . /etc/aula-remota-api.env
+      set +a
+      export AR_APAGADO_SIMULAR=1
+      export AR_APAGADO_ACTIVO=1
+      export AR_APAGADO_BANDERA=/nonexistent-para-la-prueba
+      export AR_APAGADO_GRACIA_MIN=0
+      export AR_APAGADO_HORA=23:59
+      export AR_APAGADO_TZ={{ apagado_tz | quote }}
+      export AR_APAGADO_INACTIVIDAD_MIN={{ apagado_inactividad_min }}
+      exec /usr/bin/python3 /opt/aula-remota/comprobar-apagado.py
+    executable: /bin/bash
+  changed_when: false
+  register: apagado_prueba
+
+# Si no pudo hablar con Guacamole, el apagado por inactividad nunca se
+# dispararia y la instancia se quedaria encendida: hay que verlo ahora.
+- name: Exigir que la consulta a Guacamole haya funcionado
+  ansible.builtin.assert:
+    that:
+      - "'No se pudo autenticar contra Guacamole' not in apagado_prueba.stdout"
+      - "'No se pudo consultar activeConnections' not in apagado_prueba.stdout"
+      - "'Actividad desconocida' not in apagado_prueba.stdout"
+    fail_msg: >-
+      El script no pudo consultar las sesiones activas de Guacamole:
+      {{ apagado_prueba.stdout }}
+      Comprueba que el contenedor de Guacamole responde en
+      {{ guac_url_interna }} y que el usuario {{ guac_usuario_app }} existe con
+      la contrasena de secrets.yml.
+    success_msg: "La consulta de sesiones activas a Guacamole funciona"
+
+- name: Mostrar el resultado de la prueba
+  ansible.builtin.debug:
+    var: apagado_prueba.stdout_lines

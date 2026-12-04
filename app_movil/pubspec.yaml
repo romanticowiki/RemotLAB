@@ -1,5 +1,5 @@
 name: aula_remota
-description: "Aplicación móvil para supervisar un laboratorio remoto de redes."
+description: "A new Flutter project."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -39,6 +39,8 @@ dependencies:
   webview_flutter: ^4.13.1
   local_auth: ^3.0.1
   crypto: ^3.0.7
+  flutter_secure_storage: ^9.2.4
+  supabase_flutter: ^2.18.3
 
 dev_dependencies:
   flutter_test:

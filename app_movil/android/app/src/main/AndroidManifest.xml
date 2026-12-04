@@ -9,8 +9,31 @@
          si/no. La huella nunca sale del enclave seguro del telefono. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
+
+    <!-- Aviso "El laboratorio ya está disponible". POST_NOTIFICATIONS es el
+         permiso de Android 13+ y la app lo pide al pulsar Encender, no al
+         abrirla. FOREGROUND_SERVICE y su tipo dataSync (obligatorio desde
+         Android 14) permiten el servicio que espera el arranque con el
+         teléfono guardado; WAKE_LOCK evita que la CPU se duerma durante esa
+         espera (acotada a 10 minutos). Los tres últimos se conceden solos
+         al instalar. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- allowBackup=false: sin el atributo Android lo toma como true y sube
+         las SharedPreferences a la copia de Google, y ahi viajan pin_sal y
+         pin_hash. Un SHA-256 de una ronda sobre seis digitos se agota en
+         menos de un segundo, asi que el hash del PIN no debe salir del
+         telefono. Ademas flutter_secure_storage pide desactivarlo: al
+         restaurar en otro telefono el Keystore no puede desenvolver la clave
+         y falla. dataExtractionRules cubre Android 12 y arriba, donde
+         allowBackup solo no basta para la transferencia entre telefonos. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/reglas_extraccion"
         android:label="Aula Remota"
+        android:enableOnBackInvokedCallback="true"
         android:name="${applicationName}"
         android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher">
@@ -36,6 +59,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- stopWithTask=false: si el usuario cierra la app deslizándola, la
+             espera sigue y el aviso llega igual (el servicio hace sus propias
+             consultas, no depende del motor de Flutter). -->
+        <service
+            android:name=".VigiaLaboratorioService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

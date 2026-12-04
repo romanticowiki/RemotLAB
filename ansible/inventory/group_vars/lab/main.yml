@@ -11,12 +11,17 @@
 ##############################################################################
 ---
 
-# Nombre publico (No-IP). Es el nombre EXACTO para el que Nginx Proxy Manager
-# pide el certificado; un certificado TLS esta ligado a un nombre concreto.
+# Nombre publico. Es el nombre EXACTO para el que Caddy pide el certificado;
+# un certificado TLS esta ligado a un nombre concreto.
 #
-# Debe coincidir con lab_fqdn de terraform.tfvars y con el host que apuntas a
-# mano en el panel de No-IP.
-lab_fqdn: lab.example.com
+# Debe coincidir con lab_fqdn de terraform.tfvars y con el registro A DNS only
+# creado en Cloudflare.
+lab_fqdn: lab.aulasremotas.net
+
+# Identificador publico de la zona de Cloudflare. El token con permiso DNS
+# Write vive en secrets.yml; nunca se versiona ni se imprime en Ansible.
+cloudflare_zone_id: b74e702ef32ad9c506da8820b70bb07a
+cloudflare_dns_ttl: 60
 
 # IP privada de la instancia dentro de la VPC.
 #
@@ -51,6 +56,10 @@ docker_log_max_file: "3"
 # Grupo compartido entre maestro y alumnos.
 grupo_compartido: labcompartido
 dir_compartido: /home/Laboratorio_Compartido
+
+# Excepcion de hidepid para servicios de supervision autorizados. /proc usa
+# el GID numerico de este grupo; la API lo recibe como grupo suplementario.
+grupo_proc_supervision: aula-proc
 
 # Donde guarda el nodo de control el respaldo del estado de Nginx Proxy Manager.
 # Se deriva de inventory_dir (.../ansible/inventory) para que valga igual desde
@@ -140,8 +149,8 @@ imagenes:
 # El valor seguro durante la preparacion es npm. Antes de usar caddy, deja
 # caddy_acme_staging en true y valida todo el flujo con el certificado de
 # pruebas. Solo despues cambia staging a false para emitir el certificado real.
-proxy_activo: npm
-caddy_acme_staging: true
+proxy_activo: caddy
+caddy_acme_staging: false
 
 # Nombres de la base de datos de Guacamole. Las contrasenas van en secrets.yml.
 mysql_database: guacamole_db
@@ -170,4 +179,4 @@ guacamole_sembrar_conexiones: true
 #   - aqui en false  -> el contenedor solo escucha en loopback
 #   - en Terraform en false -> el security group corta el trafico
 ##############################################################################
-guacamole_expuesto: true
+guacamole_expuesto: false

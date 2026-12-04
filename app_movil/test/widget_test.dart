@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:aula_remota/main.dart';
+import 'package:aula_remota/pantallas.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,8 +35,11 @@ void main() {
       final p = await SharedPreferences.getInstance();
       // Lo unico que puede haber en disco es el hash y el sal.
       for (final k in p.getKeys()) {
-        expect(p.get(k).toString(), isNot(contains('418302')),
-            reason: 'la clave $k contiene el PIN tal cual');
+        expect(
+          p.get(k).toString(),
+          isNot(contains('418302')),
+          reason: 'la clave $k contiene el PIN tal cual',
+        );
       }
       expect(p.getString('pin_hash'), isNotNull);
       expect(p.getString('pin_sal'), isNotNull);
@@ -44,12 +48,16 @@ void main() {
     test('dos telefonos con el mismo PIN no comparten hash', () async {
       final a = Ajustes();
       await a.definirPin('418302');
-      final primero = (await SharedPreferences.getInstance()).getString('pin_hash');
+      final primero = (await SharedPreferences.getInstance()).getString(
+        'pin_hash',
+      );
 
       SharedPreferences.setMockInitialValues({});
       final b = Ajustes();
       await b.definirPin('418302');
-      final segundo = (await SharedPreferences.getInstance()).getString('pin_hash');
+      final segundo = (await SharedPreferences.getInstance()).getString(
+        'pin_hash',
+      );
 
       // Si coincidieran, una tabla precalculada valdria para cualquier telefono.
       expect(primero, isNot(equals(segundo)));
@@ -81,7 +89,10 @@ void main() {
     test('cada clave de estado devuelve un color distinto', () {
       const t = Tono.claro;
       final colores = {
-        t.porClave('ok'), t.porClave('warn'), t.porClave('crit'), t.porClave('live'),
+        t.porClave('ok'),
+        t.porClave('warn'),
+        t.porClave('crit'),
+        t.porClave('live'),
       };
       // Si dos estados comparten color, el usuario no puede distinguirlos.
       expect(colores.length, 4);
@@ -93,25 +104,40 @@ void main() {
 
     test('el modo oscuro define los mismos estados que el claro', () {
       for (final k in ['ok', 'warn', 'crit', 'live']) {
-        expect(Tono.oscuro.porClave(k), isNotNull, reason: 'falta $k en oscuro');
-        expect(Tono.oscuro.suaveporClave(k), isNotNull, reason: 'falta $k suave');
+        expect(
+          Tono.oscuro.porClave(k),
+          isNotNull,
+          reason: 'falta $k en oscuro',
+        );
+        expect(
+          Tono.oscuro.suaveporClave(k),
+          isNotNull,
+          reason: 'falta $k suave',
+        );
       }
     });
   });
 
-  testWidgets('arranca sin configuracion y pide servidor y token',
-      (WidgetTester tester) async {
+  testWidgets('sin sesion se entra por usuario y contrasena, no por token', (
+    WidgetTester tester,
+  ) async {
     // La pantalla lee los colores de estado del ThemeExtension. Montarla sin
     // el revienta con un null, asi que el tema del test tiene que llevarlo,
     // igual que lo lleva la app de verdad.
-    await tester.pumpWidget(MaterialApp(
-      theme: ThemeData.light().copyWith(extensions: const [Tono.claro]),
-      home: const Config(primeraVez: true),
-    ));
+    ajustes.servidor = 'https://lab.pruebas.local';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.light().copyWith(extensions: const [Tono.claro]),
+        home: PantallaAcceso(onEntrar: (_, _) async {}),
+      ),
+    );
     await tester.pump();
 
-    expect(find.text('Aula Remota'), findsOneWidget);
-    expect(find.text('Direccion del servidor'), findsOneWidget);
-    expect(find.text('Token de acceso'), findsOneWidget);
+    // El bloque de marca salió del acceso (maqueta aprobada).
+    expect(find.text('Aula Remota'), findsNothing);
+    expect(find.text('Usuario'), findsOneWidget);
+    expect(find.text('Contraseña'), findsOneWidget);
+    // El token de la API ya no se teclea: lo entrega /api/v1/sesion.
+    expect(find.textContaining('Token'), findsNothing);
   });
 }

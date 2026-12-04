@@ -56,7 +56,7 @@ ExecStartPre=-/usr/bin/vncserver -kill :{{ item.display }}
 # conexion EXPULSA a la primera. Sin esto, abrir el escritorio desde el movil
 # echaria al alumno de su propia sesion en mitad de la clase.
 # Con la bandera puesta, ambos ven la misma pantalla a la vez.
-ExecStart=/usr/bin/vncserver -fg :{{ item.display }} -geometry {{ vnc_geometry }} -localhost no -AlwaysShared
+ExecStart=/usr/bin/vncserver -fg :{{ item.display }} -geometry {{ vnc_geometry }} -depth 16 -localhost no -AlwaysShared
 ExecStop=/usr/bin/vncserver -kill :{{ item.display }}
 
 Restart=on-failure

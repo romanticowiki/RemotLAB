@@ -36,6 +36,7 @@
     that:
       - mysql_root_password is defined
       - mysql_user_password is defined
+      - pw_linux is defined
       - pw_vnc is defined
     fail_msg: >-
       Faltan secretos. Copia la plantilla y rellenala:
@@ -211,6 +212,15 @@
   retries: 30
   delay: 5
 
+- name: Comprobar que auth-ban esta activo en el GUACAMOLE_HOME generado
+  ansible.builtin.command:
+    cmd: >-
+      docker exec guacamole_web sh -c
+      'test "$BAN_ENABLED" = true &&
+      set -- /tmp/guacamole-home.*/extensions/guacamole-auth-ban.jar;
+      [ "$#" -eq 1 ] && [ -r "$1" ]'
+  changed_when: false
+
 
 ##############################################################################
 # Que el portal responda NO significa que la base este bien
@@ -312,7 +322,8 @@
       - "Nucleo del portal preparado; el rol caddy inicia despues el proxy {{ proxy_activo }}."
       - "Conexiones sembradas: {{ guac_conexiones.stdout | default('0') | trim }}"
       - "  1. Entra con guacadmin / guacadmin y CAMBIA esa contrasena."
-      - "  2. Crea un usuario por alumno y asignale su conexion."
+      - "  2. Usuarios, grupos RBAC y conexiones se derivan de usuarios_lab."
+      - "  3. Cada alumno solo ve su escritorio; maestro ve copias de observacion."
 
 - name: Mostrar el acceso al portal con NPM
   ansible.builtin.debug:
@@ -325,6 +336,115 @@
       - "     certificado para {{ lab_fqdn }}."
       - "  4. Cambia tambien la contrasena por defecto de Nginx Proxy Manager."
   when: proxy_activo == 'npm'
+
+##############################################################################
+# Grupos, usuarios y permisos de Guacamole
+#
+# Requerimiento "Control de sesiones y roles diferenciados".
+#
+# Se aplica contra la base VIVA y no por docker-entrypoint-initdb.d, porque
+# MariaDB solo ejecuta esos scripts con el datadir vacio. Todo el SQL es
+# idempotente (claves unicas + ON DUPLICATE KEY / INSERT IGNORE), asi que
+# volver a aplicarlo no duplica ni revoca nada.
+##############################################################################
+
+- name: Comprobar que hay credencial de Guacamole para cada usuario
+  ansible.builtin.assert:
+    that:
+      - pw_guac is defined
+      - pw_guac is mapping
+      - usuarios_lab | map(attribute='nombre') | difference(pw_guac.keys() | list) | length == 0
+    fail_msg: >-
+      Falta pw_guac en secrets.yml o no tiene una entrada por cada usuario de
+      usuarios_lab. Es la contrasena del portal, distinta de pw_linux y de
+      pw_vnc.
+    success_msg: "Mapa de credenciales de Guacamole completo"
+  when: guacamole_aplicar_roles | bool
+
+- name: Comprobar que cada rol tiene un grupo asignado
+  ansible.builtin.assert:
+    that: usuarios_lab | map(attribute='rol') | unique | difference(guacamole_grupo_por_rol.keys() | list) | length == 0
+    fail_msg: >-
+      Hay un rol en usuarios_lab que no esta en guacamole_grupo_por_rol.
+      Sin esa traduccion el usuario se crearia sin grupo y sin permisos, y el
+      fallo solo se veria al intentar entrar al portal.
+  when: guacamole_aplicar_roles | bool
+
+- name: Generar el SQL de roles y permisos
+  ansible.builtin.template:
+    src: 03-roles-permisos.sql.j2
+    dest: "{{ compose_dir }}/03-roles-permisos.sql"
+    owner: root
+    group: root
+    # Contiene las contrasenas de los usuarios del portal.
+    mode: "0600"
+  no_log: true
+  when: guacamole_aplicar_roles | bool
+  register: docker_stack_sql_roles
+
+- name: Esperar a que MariaDB acepte conexiones
+  ansible.builtin.command:
+    cmd: >-
+      docker exec guacamole_db
+      mariadb-admin ping --silent -uroot -p{{ mysql_root_password }}
+  register: docker_stack_db_viva
+  until: docker_stack_db_viva.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  no_log: true
+  when: guacamole_aplicar_roles | bool
+
+# El SQL entra por STDIN y no incrustado en el comando: una contrasena con
+# comillas rompería el anidamiento de shells, el comando fallaria y el error
+# aparenta ser de SQL. Es el mismo motivo por el que api.py usa stdin.
+- name: Aplicar los grupos, usuarios y permisos
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail &&
+      docker exec -i guacamole_db sh -c
+      'exec mariadb -uroot -p"$MYSQL_ROOT_PASSWORD" {{ mysql_database }}'
+      < {{ compose_dir }}/03-roles-permisos.sql
+    executable: /bin/bash
+  # El SQL es idempotente, asi que la tarea solo se marca modificada cuando el
+  # fichero generado cambio de verdad.
+  changed_when: docker_stack_sql_roles is changed
+  when: guacamole_aplicar_roles | bool
+
+- name: Comprobar que los grupos y las conexiones de observacion existen
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail &&
+      echo "SELECT
+        (SELECT COUNT(*) FROM guacamole_entity WHERE type='USER_GROUP'),
+        (SELECT COUNT(*) FROM guacamole_entity WHERE type='USER'),
+        (SELECT COUNT(*) FROM guacamole_connection
+          WHERE connection_name LIKE '%{{ guacamole_sufijo_observar | trim }}%');" |
+      docker exec -i guacamole_db sh -c
+      'exec mariadb -uroot -p"$MYSQL_ROOT_PASSWORD" -N -B {{ mysql_database }}'
+    executable: /bin/bash
+  register: docker_stack_roles_cuenta
+  changed_when: false
+  when: guacamole_aplicar_roles | bool
+
+- name: Exigir que se hayan creado los grupos y las observaciones
+  vars:
+    cuentas: "{{ docker_stack_roles_cuenta.stdout.split('\t') }}"
+    alumnos: "{{ usuarios_lab | selectattr('rol', 'equalto', 'alumno') | list | length }}"
+  ansible.builtin.assert:
+    that:
+      - cuentas[0] | int >= guacamole_grupos | length
+      - cuentas[1] | int >= usuarios_lab | length
+      - cuentas[2] | int >= alumnos | int
+    fail_msg: >-
+      El SQL de roles se aplico pero la base no refleja lo esperado:
+      {{ cuentas[0] }} grupos (se esperaban {{ guacamole_grupos | length }}),
+      {{ cuentas[1] }} usuarios (al menos {{ usuarios_lab | length }}),
+      {{ cuentas[2] }} conexiones de observacion (al menos {{ alumnos }}).
+    success_msg: >-
+      {{ cuentas[0] }} grupos, {{ cuentas[1] }} usuarios y {{ cuentas[2] }}
+      conexiones de observacion en Guacamole
+  when: guacamole_aplicar_roles | bool
 
 - name: Mostrar el acceso al portal con Caddy
   ansible.builtin.debug:

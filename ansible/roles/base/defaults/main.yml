@@ -27,3 +27,36 @@ swap_file: /swapfile
 # Reiniciar si un dist-upgrade instala kernel o libc nuevos. Solo ocurre en la
 # primera ejecucion sobre una instancia recien creada.
 reiniciar_si_hace_falta: true
+
+# Endurecimiento de sshd. Requerimiento "Refuerzo de seguridad del sistema".
+sshd_endurecer: true
+sshd_keepalive_seg: 30
+sshd_keepalive_intentos: 6
+sshd_max_intentos: 3
+sshd_gracia_login_seg: 30
+
+# Aislamiento de procesos entre usuarios del sistema. hidepid=2 oculta a cada
+# usuario los procesos de los demas, incluida la lista de argumentos, que es
+# donde aparecen rutas de proyectos y puertos de GNS3.
+#
+# No hace falta un grupo de excepcion (gid=): root ve todos los procesos pase
+# lo que pase, y la API de supervision corre como root. Si alguna vez se
+# degrada a un usuario propio, habra que crear el grupo y anadirlo aqui.
+hidepid_activo: true
+hidepid_nivel: 2
+
+# Equivalencia entre el nivel numerico y el nombre con el que lo reporta el
+# kernel. Desde Linux 5.8 /proc acepta y DEVUELVE las formas simbolicas, asi
+# que findmnt dice "hidepid=invisible" aunque se haya montado con hidepid=2.
+# Comprobar solo el numero da un falso negativo en kernels recientes.
+hidepid_nombres:
+  "0": "off"
+  "1": "noaccess"
+  "2": "invisible"
+  "4": "ptraceable"
+
+# Agente de Systems Manager. Viene en la AMI de Ubuntu como snap; aqui solo se
+# asegura que corre y se le fuerza un reinicio la primera vez.
+ssm_activo: true
+ssm_servicio: snap.amazon-ssm-agent.amazon-ssm-agent.service
+ssm_marca_reinicio: /var/lib/aula-remota/ssm-reiniciado

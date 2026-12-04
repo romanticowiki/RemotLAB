@@ -9,5 +9,40 @@
 
 {{ lab_fqdn }} {
     encode gzip
-    reverse_proxy guacamole_web:8080
+
+    handle /api/* {
+        # SUSTITUYE la cabecera X-Forwarded-For por la IP que Caddy ve.
+        #
+        # El 4 de diciembre de 2026 se MIDIO que la version en uso ya hace esto
+        # por defecto, sin esta linea: con la imagen exacta que fija el
+        # inventario, Caddy sustituye la cabecera y lo que escriba el cliente no
+        # llega al upstream. La medicion esta en cierre/EVIDENCIA-CADDY-XFF.md.
+        # Asi que esta linea es REFUERZO, no el cierre de un agujero: deja el
+        # comportamiento escrito en la configuracion para que una version futura
+        # de Caddy que lo cambiara no abriera uno. La cerradura que de verdad
+        # protege esta en la API (_peer_confiable), que ignora la cabecera salvo
+        # que quien conecte sea Caddy.
+        #
+        # Cloudflare esta en DNS-only, asi que remote.host es la IP real del
+        # cliente. tests/test_caddyfile_cabecera.py exige la linea.
+        reverse_proxy host.docker.internal:{{ api_puerto | default(8000) }} {
+            header_up X-Forwarded-For {http.request.remote.host}
+        }
+    }
+
+    # La aplicacion de Guacamole vive en /guacamole/, asi que la raiz del sitio
+    # devolvia el 404 de Tomcat: quien escribe solo el dominio cree que el
+    # laboratorio esta caido. El matcher "/" en Caddy es exacto, no un prefijo,
+    # de modo que esto solo afecta a la raiz y no toca el resto de rutas.
+    # El matcher "*" es obligatorio aqui: Caddy trata el primer argumento de
+    # "redir" como matcher si empieza por "/", asi que "redir /guacamole/ 302"
+    # se interpreta como matcher=/guacamole/ y destino="302". Pasa la
+    # validacion y no redirige nada, devolviendo un 200 vacio.
+    handle / {
+        redir * /guacamole/ 302
+    }
+
+    handle {
+        reverse_proxy guacamole_web:8080
+    }
 }
